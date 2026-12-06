@@ -1,0 +1,26 @@
+name: Apply patch
+ 
+on:
+  workflow_dispatch:
+ 
+permissions:
+  contents: write
+ 
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+ 
+      - name: Apply dial-spotify-mirror.patch and commit
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          if ! git apply --index --whitespace=nowarn dial-spotify-mirror.patch; then
+            echo "::error::The patch does not apply to this version of the code (it changed). It has to be updated."
+            exit 1
+          fi
+          git rm -q dial-spotify-mirror.patch
+          git commit -q -m "Count plays on Spotify (silent mirror, from Revera)"
+          git push
+ 
