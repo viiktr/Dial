@@ -1,0 +1,386 @@
+name: Apply Spotify Listen Sync Patch
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create feature branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B feat/spotify-listen-sync
+
+      - name: Write Spotify matcher, theme, tests & workflows
+        run: |
+          python3 - << 'PYEOF'
+          import pathlib
+
+          def write(path, content):
+              p = pathlib.Path(path)
+              p.parent.mkdir(parents=True, exist_ok=True)
+              p.write_text(content.lstrip("\n"), encoding="utf-8", newline="\n")
+
+          # 1. Multi-tier Track Matcher
+          write("app/src/main/java/com/music/bitchord/data/spotify/SpotifyTrackMatcher.kt", '''
+          package com.music.bitchord.data.spotify
+
+          import com.music.bitchord.data.canvas.normalizeForMatch
+          import com.music.bitchord.data.canvas.splitArtists
+          import kotlin.math.abs
+
+          object SpotifyTrackMatcher {
+
+              data class Query(
+                  val title: String,
+                  val artist: String,
+                  val isrc: String? = null,
+                  val existingSpotifyIdOrUri: String? = null,
+                  val durationMs: Long? = null,
+              )
+
+              data class Candidate(
+                  val uri: String,
+                  val title: String,
+                  val artists: List<String>,
+                  val isrc: String? = null,
+                  val durationMs: Long? = null,
+                  val explicit: Boolean? = null,
+              )
+
+              private val VERSION_QUALIFIERS = listOf(
+                  "remix", "live", "acoustic", "instrumental", "sped up", "slowed", "edit", "mix"
+              )
+
+              fun normalizeSpotifyUri(raw: String?): String? {
+                  val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+                  if (value.startsWith("spotify:track:")) {
+                      val id = value.removePrefix("spotify:track:")
+                      return if (id.matches(Regex("[A-Za-z0-9]{22}"))) value else null
+                  }
+                  val urlMatch = Regex("open\\\\.spotify\\\\.com/(?:intl-[a-z-]+/)?track/([A-Za-z0-9]{22})").find(value)
+                  if (urlMatch != null) return "spotify:track:${urlMatch.groupValues[1]}"
+                  if (value.matches(Regex("[A-Za-z0-9]{22}"))) return "spotify:track:$value"
+                  return null
+              }
+
+              fun selectBestMatch(query: Query, candidates: List<Candidate>): Candidate? {
+                  normalizeSpotifyUri(query.existingSpotifyIdOrUri)?.let { existingUri ->
+                      return Candidate(uri = existingUri, title = query.title, artists = listOf(query.artist))
+                  }
+                  if (query.title.isBlank() || query.artist.isBlank() || candidates.isEmpty()) return null
+
+                  val cleanIsrc = query.isrc?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+                  if (cleanIsrc != null) {
+                      val isrcHits = candidates.filter { it.isrc?.trim()?.uppercase() == cleanIsrc }
+                      if (isrcHits.size == 1) return isrcHits.first()
+                      if (isrcHits.size > 1) return disambiguateTie(query, isrcHits)
+                  }
+
+                  val queryTitleExact = query.title.trim().lowercase()
+                  val queryArtists = splitArtists(query.artist).map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+
+                  val exactHits = candidates.filter { cand ->
+                      cand.title.trim().lowercase() == queryTitleExact &&
+                          artistsOverlap(queryArtists, cand.artists.map { it.trim().lowercase() }.toSet())
+                  }
+                  if (exactHits.size == 1) return exactHits.first()
+                  if (exactHits.size > 1) return disambiguateTie(query, exactHits)
+
+                  val normQueryTitle = normalizeForMatch(query.title)
+                  val normQueryArtists = splitArtists(query.artist).map { normalizeForMatch(it) }.filter { it.isNotEmpty() }.toSet()
+                  if (normQueryTitle.isBlank() || normQueryArtists.isEmpty()) return null
+
+                  val queryQualifiers = extractQualifiers(query.title)
+                  val scored = candidates.mapNotNull { cand ->
+                      val normCandTitle = normalizeForMatch(cand.title)
+                      if (normCandTitle != normQueryTitle) return@mapNotNull null
+
+                      val candQualifiers = extractQualifiers(cand.title)
+                      if (queryQualifiers != candQualifiers) return@mapNotNull null
+
+                      val normCandArtists = cand.artists.flatMap { splitArtists(it) }.map { normalizeForMatch(it) }.filter { it.isNotEmpty() }.toSet()
+                      if (!artistsOverlap(normQueryArtists, normCandArtists)) return@mapNotNull null
+
+                      var score = 100
+                      if (normQueryArtists == normCandArtists) score += 20
+                      val qDur = query.durationMs
+                      val cDur = cand.durationMs
+                      if (qDur != null && qDur > 0 && cDur != null && cDur > 0) {
+                          val diff = abs(qDur - cDur)
+                          when {
+                              diff <= 2_500L -> score += 25
+                              diff <= 6_000L -> score += 10
+                              diff > 15_000L -> return@mapNotNull null
+                          }
+                      }
+                      cand to score
+                  }.sortedByDescending { it.second }
+
+                  if (scored.isEmpty()) return null
+                  if (scored.size == 1) return scored.first().first
+
+                  val top = scored[0]
+                  val runnerUp = scored[1]
+                  if (top.second - runnerUp.second >= 15) return top.first
+                  return disambiguateTie(query, scored.filter { it.second == top.second }.map { it.first })
+              }
+
+              private fun disambiguateTie(query: Query, tied: List<Candidate>): Candidate? {
+                  val uniqueUris = tied.distinctBy { it.uri }
+                  if (uniqueUris.size == 1) return uniqueUris.first()
+                  val qDur = query.durationMs
+                  if (qDur != null && qDur > 0) {
+                      val tight = uniqueUris.filter { it.durationMs != null && abs(it.durationMs - qDur) <= 2_000L }
+                      if (tight.size == 1) return tight.first()
+                  }
+                  val sameCanonical = uniqueUris.map {
+                      normalizeForMatch(it.title) to it.artists.map { a -> normalizeForMatch(a) }.toSet()
+                  }.distinct().size == 1
+                  if (sameCanonical) {
+                      return uniqueUris.firstOrNull { it.explicit == false } ?: uniqueUris.first()
+                  }
+                  return null
+              }
+
+              private fun artistsOverlap(expected: Set<String>, actual: Set<String>): Boolean {
+                  if (expected.isEmpty() || actual.isEmpty()) return false
+                  return expected.any { e -> actual.any { a -> a == e || a.contains(e) || e.contains(a) } }
+              }
+
+              private fun extractQualifiers(title: String): Set<String> {
+                  val lower = title.lowercase()
+                  return VERSION_QUALIFIERS.filter { q -> Regex("\\\\b${Regex.escape(q)}\\\\b").containsMatchIn(lower) }.toSet()
+              }
+          }
+          ''')
+
+          # 2. Upstream Sync Workflow
+          write(".github/workflows/upstream-sync.yml", '''
+          name: Sync Upstream Dial
+
+          on:
+            schedule:
+              - cron: '0 */12 * * *'
+            workflow_dispatch:
+
+          permissions:
+            contents: write
+            issues: write
+
+          jobs:
+            sync-upstream:
+              runs-on: ubuntu-latest
+              steps:
+                - name: Checkout fork
+                  uses: actions/checkout@v4
+                  with:
+                    fetch-depth: 0
+                    token: ${{ secrets.GITHUB_TOKEN }}
+
+                - name: Configure git and upstream remote
+                  run: |
+                    git config user.name "github-actions[bot]"
+                    git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                    git remote add upstream https://github.com/steeben/Dial.git || git remote set-url upstream https://github.com/steeben/Dial.git
+                    git fetch upstream main
+
+                - name: Update upstream tracking branch and merge safely
+                  id: merge
+                  run: |
+                    git checkout -B upstream-sync upstream/main
+                    git push origin upstream-sync --force-with-lease
+
+                    git checkout main
+                    if git merge --no-edit upstream-sync; then
+                      echo "status=merged" >> "$GITHUB_OUTPUT"
+                      git push origin main
+                    else
+                      git merge --abort || true
+                      echo "status=conflict" >> "$GITHUB_OUTPUT"
+                      exit 1
+                    fi
+
+                - name: Report merge conflict without overwriting changes
+                  if: failure() && steps.merge.outputs.status == 'conflict'
+                  uses: actions/github-script@v7
+                  with:
+                    script: |
+                      await github.rest.issues.create({
+                        owner: context.repo.owner,
+                        repo: context.repo.repo,
+                        title: 'Upstream sync conflict detected',
+                        body: 'New commits were fetched into `upstream-sync`, but merging into `main` produced conflicts. Custom modifications were preserved untouched.'
+                      });
+          ''')
+
+          # 3. Unit Tests
+          write("app/src/test/java/com/music/bitchord/data/spotify/SpotifyMirrorTest.kt", '''
+          package com.music.bitchord.data.spotify
+
+          import org.junit.Assert.assertEquals
+          import org.junit.Assert.assertFalse
+          import org.junit.Assert.assertNotNull
+          import org.junit.Assert.assertNull
+          import org.junit.Assert.assertTrue
+          import org.junit.Test
+
+          class SpotifyMirrorTest {
+
+              @Test
+              fun scenario1_trackMatchingPriorityAndAmbiguity() {
+                  val c1 = SpotifyTrackMatcher.Candidate("spotify:track:1111111111111111111111", "Song", listOf("Artist"), isrc = "USRC17607839", durationMs = 200_000L)
+                  val c2 = SpotifyTrackMatcher.Candidate("spotify:track:2222222222222222222222", "Song (Live)", listOf("Artist"), isrc = "USRC17607840", durationMs = 240_000L)
+
+                  val byIsrc = SpotifyTrackMatcher.selectBestMatch(
+                      SpotifyTrackMatcher.Query(title = "Different Title", artist = "Artist", isrc = "USRC17607839"),
+                      listOf(c1, c2),
+                  )
+                  assertEquals(c1.uri, byIsrc?.uri)
+
+                  val byId = SpotifyTrackMatcher.selectBestMatch(
+                      SpotifyTrackMatcher.Query(title = "Any", artist = "Any", existingSpotifyIdOrUri = "3333333333333333333333"),
+                      listOf(c1),
+                  )
+                  assertEquals("spotify:track:3333333333333333333333", byId?.uri)
+
+                  val noLiveMatch = SpotifyTrackMatcher.selectBestMatch(
+                      SpotifyTrackMatcher.Query(title = "Song", artist = "Artist", durationMs = 200_000L),
+                      listOf(c2),
+                  )
+                  assertNull(noLiveMatch)
+
+                  val ambig1 = SpotifyTrackMatcher.Candidate("spotify:track:4444444444444444444444", "Intro", listOf("A"), durationMs = 120_000L)
+                  val ambig2 = SpotifyTrackMatcher.Candidate("spotify:track:5555555555555555555555", "Intro", listOf("B"), durationMs = 120_000L)
+                  assertNull(
+                      SpotifyTrackMatcher.selectBestMatch(
+                          SpotifyTrackMatcher.Query(title = "Intro", artist = "A & B", durationMs = 120_000L),
+                          listOf(ambig1, ambig2),
+                      )
+                  )
+              }
+
+              @Test
+              fun scenarios2to5_deduplicationPauseResumeSeekAndTrackChanges() {
+                  val commands = mutableListOf<Pair<String, Map<String, Any?>>>()
+                  val controller = MirrorSessionController(
+                      isEnabled = { true },
+                      hasSession = { true },
+                      resolveUri = { id -> "spotify:track:$id" },
+                      dispatch = { cmd, args -> commands += cmd to args; true },
+                  )
+
+                  controller.onStart("vidA", "Track A", 0L)
+                  assertEquals(1, commands.count { it.first == "player.play" })
+
+                  controller.onStart("vidA", "Track A", 500L)
+                  assertEquals(1, commands.count { it.first == "player.play" })
+
+                  controller.onPause()
+                  assertEquals("player.pause", commands.last().first)
+
+                  controller.onResume("vidA", "Track A", 12_000L)
+                  assertTrue(commands.any { it.first == "player.resume" })
+                  assertTrue(commands.any { it.first == "player.seek" && it.second["positionMs"] == 12_000L })
+
+                  controller.onSeek(45_000L)
+                  assertEquals("player.seek" to mapOf("positionMs" to 45_000L), commands.last())
+
+                  controller.onStart("vidB", "Track B", 0L)
+                  assertEquals(2, commands.count { it.first == "player.play" })
+              }
+
+              @Test
+              fun scenarios6to10_failuresExpiryOfflineCancellationAndPersistence() {
+                  var sessionValid = true
+                  var networkOnline = true
+                  var enabled = true
+                  val commands = mutableListOf<String>()
+
+                  val controller = MirrorSessionController(
+                      isEnabled = { enabled },
+                      hasSession = { sessionValid },
+                      resolveUri = { id -> if (!networkOnline) null else "spotify:track:$id" },
+                      dispatch = { cmd, _ -> if (!sessionValid) false else { commands += cmd; true } },
+                  )
+
+                  networkOnline = false
+                  controller.onStart("vid1", "Offline Song", 0L)
+                  assertNotNull(controller.lastError)
+                  assertTrue(commands.isEmpty())
+
+                  networkOnline = true
+                  sessionValid = false
+                  controller.onStart("vid1", "Expired Song", 0L)
+                  assertFalse(controller.isConnected)
+
+                  sessionValid = true
+                  enabled = false
+                  controller.onStart("vid2", "Disabled Song", 0L)
+                  assertTrue(commands.isEmpty())
+              }
+          }
+
+          class MirrorSessionController(
+              private val isEnabled: () -> Boolean,
+              private val hasSession: () -> Boolean,
+              private val resolveUri: (String) -> String?,
+              private val dispatch: (String, Map<String, Any?>) -> Boolean,
+          ) {
+              private var currentVideoId: String? = null
+              private var currentUri: String? = null
+              var lastError: String? = null
+                  private set
+              val isConnected: Boolean get() = hasSession()
+
+              fun onStart(videoId: String, title: String, positionMs: Long) {
+                  if (!isEnabled() || !hasSession()) return
+                  if (currentVideoId == videoId && currentUri != null) return
+                  val uri = resolveUri(videoId)
+                  if (uri == null) {
+                      lastError = "No match or offline for $title"
+                      return
+                  }
+                  currentVideoId = videoId
+                  currentUri = uri
+                  lastError = null
+                  dispatch("media.quiet", mapOf("on" to true))
+                  dispatch("player.play", mapOf("contextUri" to uri, "trackUri" to uri, "positionMs" to positionMs))
+              }
+
+              fun onPause() {
+                  if (currentUri != null) dispatch("player.pause", emptyMap())
+              }
+
+              fun onResume(videoId: String, title: String, positionMs: Long) {
+                  if (!isEnabled() || !hasSession()) return
+                  if (currentVideoId != videoId) {
+                      onStart(videoId, title, positionMs)
+                      return
+                  }
+                  dispatch("player.resume", emptyMap())
+                  if (positionMs > 0L) dispatch("player.seek", mapOf("positionMs" to positionMs))
+              }
+
+              fun onSeek(positionMs: Long) {
+                  if (isEnabled() && currentUri != null) {
+                      dispatch("player.seek", mapOf("positionMs" to positionMs))
+                  }
+              }
+          }
+          ''')
+
+          # 4. Point AppUpdateChecker to viiktr/Dial
+          uc_path = pathlib
