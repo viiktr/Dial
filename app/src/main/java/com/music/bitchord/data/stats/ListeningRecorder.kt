@@ -77,6 +77,8 @@ object ListeningRecorder {
             com.music.bitchord.data.settings.PlayedCollections.onTrackStarted(song)
             // and fills in, from the library, what YouTube's history never hears of.
             com.music.bitchord.data.settings.DevicePlays.onTrackStarted(song)
+            // and, when the listener asks for it, the same song plays unheard on Spotify, so it counts there.
+            com.music.bitchord.data.spotify.SpotifyMirror.onTrackStarted(song)
             return
         }
         val step = (now - lastSampleAt).coerceIn(0L, MAX_STEP_MS)
@@ -114,6 +116,7 @@ object ListeningRecorder {
      */
     @Synchronized
     fun onStopped() {
+        com.music.bitchord.data.spotify.SpotifyMirror.onStopped()
         currentId = null
         playedThisTrack = 0L
         playCounted = false

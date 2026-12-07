@@ -70,6 +70,8 @@
     <string name="spotify_played_playlist">Played in Dial playlist</string>
     <string name="spotify_played_playlist_subtitle">Creates a private \"Played in Dial\" playlist on your Spotify account and adds the songs you play here, to help steer Spotify\'s recommendations. It stays hidden in this app.</string>
     <string name="spotify_played_playlist_summary">Tap for details and how many songs to keep</string>
+    <string name="spotify_mirror_plays">Count plays on Spotify</string>
+    <string name="spotify_mirror_plays_summary">Plays each song silently on your Spotify account too, so it counts in your Spotify listening history and yearly summary. Uses a little more data and battery. It breaks Spotify\'s terms of use and could get the account restricted.</string>
     <string name="spotify_played_keep">Songs to keep</string>
     <string name="spotify_played_keep_note">Once the playlist is full, the oldest songs are removed as new ones are added.</string>
     <string name="spotify_played_status_none">Nothing has been added yet. A song is added once it counts as a play: half of it, or 30 seconds for a short one.</string>

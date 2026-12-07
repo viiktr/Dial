@@ -79,6 +79,7 @@ fun AccountAndScrobblingScreen(
     val spotifyAlgorithm by AppSettings.spotifyAlgorithm.collectAsStateWithLifecycle()
     val spotifyLikeSync by AppSettings.spotifyLikeSync.collectAsStateWithLifecycle()
     val spotifyPlayedPlaylist by AppSettings.spotifyPlayedPlaylist.collectAsStateWithLifecycle()
+    val spotifyMirrorPlays by AppSettings.spotifyMirrorPlays.collectAsStateWithLifecycle()
     val hideUserInfo by AppSettings.hideUserInfo.collectAsStateWithLifecycle()
     val youtubePremiumAudio by AppSettings.youtubePremiumAudio.collectAsStateWithLifecycle()
     var showPlayedPlaylist by remember { mutableStateOf(false) }
@@ -195,6 +196,16 @@ fun AccountAndScrobblingScreen(
                     },
                     // The switch turns it on; the row opens what it is and how much it keeps.
                     onClick = { showPlayedPlaylist = true },
+                )
+                RowDivider()
+                SettingsRow(
+                    icon = Icons.Rounded.History,
+                    title = stringResource(R.string.spotify_mirror_plays),
+                    subtitle = stringResource(R.string.spotify_mirror_plays_summary),
+                    trailing = {
+                        IosSwitch(checked = spotifyMirrorPlays, onCheckedChange = AppSettings::setSpotifyMirrorPlays)
+                    },
+                    onClick = { AppSettings.setSpotifyMirrorPlays(!spotifyMirrorPlays) },
                 )
                 FullWidthDivider()
                 DestructiveRow(

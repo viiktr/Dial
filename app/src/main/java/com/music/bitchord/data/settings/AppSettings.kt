@@ -701,6 +701,13 @@ object AppSettings {
     val spotifyPlayedPlaylist = MutableStateFlow(false)
 
     /**
+     * Plays each song played here on the listener's Spotify account too, unheard, so it counts in
+     * Spotify's history (and its yearly summary). Off by default: it plays on another account. See
+     * `SpotifyMirror`.
+     */
+    val spotifyMirrorPlays = MutableStateFlow(false)
+
+    /**
      * How many songs that playlist holds before the oldest are taken out to
      * make room: one of `SpotifyPlayedList.KEEP_OPTIONS`.
      */
@@ -1256,6 +1263,7 @@ object AppSettings {
         }
         spotifyLikeSync.value = prefs.getBoolean(KEY_SPOTIFY_LIKE_SYNC, true)
         spotifyPlayedPlaylist.value = prefs.getBoolean(KEY_SPOTIFY_PLAYED_PLAYLIST, false)
+        spotifyMirrorPlays.value = prefs.getBoolean(KEY_SPOTIFY_MIRROR_PLAYS, false)
         spotifyPlayedKeep.value = com.music.bitchord.data.spotify.SpotifyPlayedList.keepOrDefault(
             prefs.getInt(KEY_SPOTIFY_PLAYED_KEEP, com.music.bitchord.data.spotify.SpotifyPlayedList.DEFAULT_KEEP),
         )
@@ -1998,6 +2006,11 @@ object AppSettings {
         prefs.edit().putBoolean(KEY_SPOTIFY_PLAYED_PLAYLIST, value).apply()
     }
 
+    fun setSpotifyMirrorPlays(value: Boolean) {
+        spotifyMirrorPlays.value = value
+        prefs.edit().putBoolean(KEY_SPOTIFY_MIRROR_PLAYS, value).apply()
+    }
+
     fun setSpotifyPlayedKeep(value: Int) {
         val keep = com.music.bitchord.data.spotify.SpotifyPlayedList.keepOrDefault(value)
         spotifyPlayedKeep.value = keep
@@ -2674,6 +2687,7 @@ object AppSettings {
     private const val KEY_SPOTIFY_LIKE_SYNC = "spotify_like_sync"
     private const val KEY_SPOTIFY_ALGORITHM = "spotify_algorithm"
     private const val KEY_SPOTIFY_PLAYED_PLAYLIST = "spotify_played_playlist"
+    private const val KEY_SPOTIFY_MIRROR_PLAYS = "spotify_mirror_plays"
     private const val KEY_SPOTIFY_PLAYED_KEEP = "spotify_played_keep"
     private const val KEY_FULL_BLEED_ARTWORK = "full_bleed_artwork"
     private const val KEY_PLAYER_THEME = "player_theme"
