@@ -46,7 +46,7 @@ class SpotifyRadioTest {
             ]}
         """.trimIndent()
         assertEquals(
-            listOf(SpotifyRadio.Pick("a", "Yellow", "Coldplay"), SpotifyRadio.Pick("b", "Clocks", "Coldplay")),
+            listOf(SpotifyRadio.Pick("a", "Yellow", "Coldplay", listOf("x")), SpotifyRadio.Pick("b", "Clocks", "Coldplay", listOf("x"))),
             SpotifyRadio.parse(body),
         )
     }
